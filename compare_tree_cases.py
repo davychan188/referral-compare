@@ -442,13 +442,13 @@ def _alias_hits(ckey, recs):
     return [k for k, r in recs.items() if k[1] == tree and c in _case_aliases(k, r)]
 
 def is_ts_regular(rec):
-    """Source of Referral == "TS regular inspection" (case / spacing insensitive).
+    """Source of Referral == "TS regular inspection／TS Regulation" (case / spacing insensitive).
     KC & WTT: these Summary rows are trees slated for removal -> correspond to C."""
     s=re.sub(r"\s+", " ", str(rec.get("Source of Referral") or "")).strip().lower()
-    return s == "ts regular inspection"
+    return s in ("ts regular inspection", "ts regulation")
 
 def collect_ts_links(wb, label, group=None):
-    """All rows (no date scope) whose Source of Referral is TS regular inspection.
+    """All rows (no date scope) whose Source of Referral is TS regular inspection／TS Regulation.
     Returns {tree: [dict(key, rec, region, src)]}; region "" when unknown."""
     out={}
     regs=GROUPS.get(group) if group else None
@@ -486,7 +486,7 @@ def _recv_ord(rec):
     return -1
 
 def ts_link_supplement(ckey, region, ts_by_tree, group, region_maps):
-    """Use TS regular inspection rows as removal-side candidates for a C row.
+    """Use TS regular inspection／TS Regulation rows as removal-side candidates for a C row.
     region_maps: {region: (a_recs, b_recs)} for the regions of this comparison.
     Returns (mkey, how, info, base_rec, base_region).
     how: "ts" one TS candidate loaded in this region; "ts-latest" several, latest Date Received unique;
@@ -715,7 +715,8 @@ def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=N
                                     f, cf = enrich_from_supplement(side[mkey], c_rec)
                                     if side[mkey] is base:
                                         filled, conflicts = f, cf
-                    elif thow == "ts-cross" and how in ("unmatched", "ambiguous", "tpc-only"):
+                    elif thow == "ts-cross" and (how in ("unmatched", "ambiguous", "tpc-only")
+                            or (mkey is not None and not is_ts_regular(b_recs.get(mkey) or a_recs.get(mkey) or {}))):
                         mkey, how = tk, thow
                         a2, b2 = region_maps[treg]
                         base = b2.get(mkey) or a2.get(mkey)
@@ -815,7 +816,7 @@ def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=N
                      "C Mitigation","原 Mitigation","C Case deadline","原 Case deadline",
                      "C Removal date","原 Works Completion Date","C 補充咗","C 與原資料不同",
                      "A TPC/Non-TPC 工作表","TPC 工作表 Case No.","TPC Case 同 C 一樣",
-                     "TS regular inspection Case No.","TS 來源文件","TS 所在 Region"]
+                     "TS regular inspection／TS Regulation Case No.","TS 來源文件","TS 所在 Region"]
             ws3.append(headers); style_header(ws3)
             green=PatternFill("solid", fgColor="E2EFDA"); amber=PatternFill("solid", fgColor="FFF2CC"); grey=PatternFill("solid", fgColor="EDEDED")
             blue=PatternFill("solid", fgColor="DDEBF7")
@@ -828,7 +829,7 @@ def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=N
                     label=f"{label}（{ts['matched_region']}）"
                 mcase=mkey[0] if mkey else ""
                 if ts.get("cases") and rr["how"] not in ("ts","ts-latest","ts-cross","ts-outside") and not (mcase and mcase in ts["cases"]):
-                    label=f"{label}；另有 TS regular inspection"
+                    label=f"{label}；另有 TS regular inspection／TS Regulation"
                 ws3.append([
                     region, rr["ckey"][0], rr["ckey"][1], c_rec.get("Estate") or base.get("Estate"),
                     label,
@@ -856,10 +857,10 @@ MATCH_LABEL = {
     "alias": "Case 別名配對（括號內 Case／Non TPC/TPC Case Number）",
     "tpc": "經 A 嘅 TPC/Non-TPC 工作表配對",
     "tpc-only": "A 嘅 TPC/Non-TPC 工作表有，但週報／Summary 冇此 Tree ID",
-    "ts": "經 TS regular inspection 配對",
-    "ts-latest": "TS regular inspection 多個 Case，用最新 Date Received",
-    "ts-cross": "TS regular inspection 喺同組另一個 Region",
-    "ts-outside": "TS regular inspection 有此 Tree ID（範圍外／未載入），冇加入 A/B 對比",
+    "ts": "經 TS regular inspection／TS Regulation 配對",
+    "ts-latest": "TS regular inspection／TS Regulation 多個 Case，用最新 Date Received",
+    "ts-cross": "TS regular inspection／TS Regulation 喺同組另一個 Region",
+    "ts-outside": "TS regular inspection／TS Regulation 有此 Tree ID（範圍外／未載入），冇加入 A/B 對比",
 }
 
 def parse_month(s, end=False):

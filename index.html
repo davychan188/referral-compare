@@ -74,7 +74,7 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
 </head>
 <body>
 <header>
-  <h1>Referral Cases 對比 <span id="buildVer" style="font-size:12px;font-weight:600;opacity:.85;margin-left:8px">build 20261208c</span></h1>
+  <h1>Referral Cases 對比 <span id="buildVer" style="font-size:12px;font-weight:600;opacity:.85;margin-left:8px">build 20261208d</span></h1>
   <p>對比 Housing Referral Excel（Case No. + Tree ID）。可揀組別 KC &amp; WTT 或 TY &amp; TNS，用 2 份或 3 份文件（公司週報、Summary、Tree Removal Progress）。資料只在瀏覽器處理，不會上傳。</p>
 </header>
 <div class="wrap">
@@ -239,10 +239,10 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
     alias: "Case 別名配對（括號內 Case／Non TPC/TPC Case Number）",
     tpc: "經 A 嘅 TPC/Non-TPC 工作表配對",
     "tpc-only": "A 嘅 TPC/Non-TPC 工作表有，但週報／Summary 冇此 Tree ID",
-    ts: "經 TS regular inspection 配對",
-    "ts-latest": "TS regular inspection 多個 Case，用最新 Date Received",
-    "ts-cross": "TS regular inspection 喺同組另一個 Region",
-    "ts-outside": "TS regular inspection 有此 Tree ID（範圍外／未載入），冇加入 A/B 對比",
+    ts: "經 TS regular inspection／TS Regulation 配對",
+    "ts-latest": "TS regular inspection／TS Regulation 多個 Case，用最新 Date Received",
+    "ts-cross": "TS regular inspection／TS Regulation 喺同組另一個 Region",
+    "ts-outside": "TS regular inspection／TS Regulation 有此 Tree ID（範圍外／未載入），冇加入 A/B 對比",
   };
   const ENRICH_COLS = ["Mitigation", "Works Completion Date", "Case deadline"];
 
@@ -326,11 +326,11 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
     return out;
   }
 
-  // KC & WTT: rows whose Source of Referral is "TS regular inspection" are trees slated for
+  // KC & WTT: rows whose Source of Referral is "TS regular inspection／TS Regulation" are trees slated for
   // removal and correspond to Tree Removal Progress (C). Case / spacing insensitive.
   function isTsRegular(rec) {
     const s = String(rec["Source of Referral"] ?? "").replace(/\s+/g, " ").trim().toLowerCase();
-    return s === "ts regular inspection";
+    return s === "ts regular inspection" || s === "ts regulation";
   }
   function collectTsLinks(wb, label, group) {
     // All rows (no date scope). Returns {tree: [{key, rec, region, src}]}; region "" when unknown.
@@ -1102,7 +1102,8 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
                     }
                   }
                 }
-              } else if (thow === "ts-cross" && ["unmatched", "ambiguous", "tpc-only"].includes(how)) {
+              } else if (thow === "ts-cross" && (["unmatched", "ambiguous", "tpc-only"].includes(how)
+                         || (mkey != null && !isTsRegular(bRecs[mkey] || aRecs[mkey] || {})))) {
                 mkey = tk; how = thow;
                 const [a2, b2] = regionMaps[treg];
                 base = b2[mkey] || a2[mkey] || null;
@@ -1216,7 +1217,7 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
     "C Mitigation", "原 Mitigation", "C Case deadline", "原 Case deadline",
     "C Removal date", "原 Works Completion Date", "C 補充咗", "C 與原資料不同",
     "A TPC/Non-TPC 工作表", "TPC 工作表 Case No.", "TPC Case 同 C 一樣",
-    "TS regular inspection Case No.", "TS 來源文件", "TS 所在 Region"];
+    "TS regular inspection／TS Regulation Case No.", "TS 來源文件", "TS 所在 Region"];
   function removalDisplayRows(region, rows) {
     return (rows || []).map(rr => {
       const c = rr.c || {};
@@ -1228,7 +1229,7 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
       let label = MATCH_LABEL[rr.how] || rr.how;
       if (ts && ts.matchedRegion) label += `（${ts.matchedRegion}）`;
       if (ts && (ts.cases || []).length && !["ts", "ts-latest", "ts-cross", "ts-outside"].includes(rr.how) && !(mc && ts.cases.includes(mc))) {
-        label += "；另有 TS regular inspection";
+        label += "；另有 TS regular inspection／TS Regulation";
       }
       return {
         how: rr.how,
@@ -1342,7 +1343,7 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
       if (L.hasC && L.removalRows.length) {
         const rr = removalDisplayRows(region, L.removalRows);
         const n = removalCounts(L.removalRows);
-        html += `<details class="block" open><summary>${esc(name_c)} 對照（${rr.length}）：配對到週報／Summary ${n.matched}　A 嘅 TPC/Non-TPC 工作表有（週報／Summary 冇）${n.tpcOnly}${n.tsOnly ? `　TS regular inspection 有（另一 Region／範圍外）${n.tsOnly}` : ""}　未能確定 ${n.ambiguous}　都冇 ${n.unmatched}　補充咗資料 ${n.filled}　同原資料唔同 ${n.conflicts}</summary>`;
+        html += `<details class="block" open><summary>${esc(name_c)} 對照（${rr.length}）：配對到週報／Summary ${n.matched}　A 嘅 TPC/Non-TPC 工作表有（週報／Summary 冇）${n.tpcOnly}${n.tsOnly ? `　TS regular inspection／TS Regulation 有（另一 Region／範圍外）${n.tsOnly}` : ""}　未能確定 ${n.ambiguous}　都冇 ${n.unmatched}　補充咗資料 ${n.filled}　同原資料唔同 ${n.conflicts}</summary>`;
         html += renderTable(REMOVAL_HEADERS, rr.map(x => x.values), { removalClass: true, removalHow: rr.map(x => x.how) });
         html += `<div class="hint">C 只會補 A、B 原本空白嘅 Mitigation、Works Completion Date（＝C 嘅 Removal date）、Case deadline；兩邊都有而且唔同時唔會覆蓋，只會喺「C 與原資料不同」列出。C 唔會當作新 Case 加入第 1 部分。C 唔受日期範圍限制。Mitigation 寫法 C.NonTPC／Non TPC／non-TPC 當一樣；TPC 同理。</div>`;
         html += `</details>`;
