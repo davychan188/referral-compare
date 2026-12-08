@@ -441,6 +441,106 @@ def _alias_hits(ckey, recs):
         return []
     return [k for k, r in recs.items() if k[1] == tree and c in _case_aliases(k, r)]
 
+def is_ts_regular(rec):
+    """Source of Referral == "TS regular inspection" (case / spacing insensitive).
+    KC & WTT: these Summary rows are trees slated for removal -> correspond to C."""
+    s=re.sub(r"\s+", " ", str(rec.get("Source of Referral") or "")).strip().lower()
+    return s == "ts regular inspection"
+
+def collect_ts_links(wb, label, group=None):
+    """All rows (no date scope) whose Source of Referral is TS regular inspection.
+    Returns {tree: [dict(key, rec, region, src)]}; region "" when unknown."""
+    out={}
+    regs=GROUPS.get(group) if group else None
+    hidden=hidden_sheet_names(wb)
+    for ws in wb.worksheets:
+        name=ws.title.strip()
+        nl=name.lower()
+        if nl.startswith("old") or "crystal" in nl or is_tpc_sheet(nl):
+            continue
+        if name in hidden and not is_tpc_sheet(nl):
+            continue
+        recs=load_sheet(ws, None, None)
+        sheet_region=None
+        if regs:
+            if name in regs:
+                sheet_region=name
+            elif name == "Summary":
+                sheet_region=None
+        for k, r in recs.items():
+            if not k[1] or not is_ts_regular(r):
+                continue
+            row_region=str(r.get("Region") or "").strip()
+            region=row_region if (regs is None or row_region in regs) else (sheet_region or "")
+            if regs and region not in regs:
+                region=sheet_region or ""
+            out.setdefault(k[1], []).append(dict(key=k, rec=r, region=region, src=label))
+    return out
+
+def _recv_ord(rec):
+    d=rec.get("Date Received")
+    if isinstance(d, datetime):
+        return d.date().toordinal()
+    if isinstance(d, date):
+        return d.toordinal()
+    return -1
+
+def ts_link_supplement(ckey, region, ts_by_tree, group, region_maps):
+    """Use TS regular inspection rows as removal-side candidates for a C row.
+    region_maps: {region: (a_recs, b_recs)} for the regions of this comparison.
+    Returns (mkey, how, info, base_rec, base_region).
+    how: "ts" one TS candidate loaded in this region; "ts-latest" several, latest Date Received unique;
+         "ts-cross" TS candidate loaded only in another region of the group;
+         "ts-outside" TS candidate exists but is outside the date scope / not loaded."""
+    links=(ts_by_tree or {}).get(ckey[1], [])
+    if not links:
+        return None, None, None, None, None
+    by_key={}
+    for l in links:
+        by_key.setdefault(l["key"], l)
+    def where_loaded(k):
+        for rg, (a_r, b_r) in region_maps.items():
+            if k in b_r or k in a_r:
+                return rg
+        return None
+    info=dict(cases=sorted({k[0] for k in by_key}),
+              srcs=sorted({l["src"] for l in links}),
+              regions=sorted({l["region"] for l in links if l["region"]}))
+    same_loaded={}
+    cross_loaded={}
+    for k, l in by_key.items():
+        rg=where_loaded(k)
+        if rg is None:
+            continue
+        if rg == region:
+            same_loaded[k]=l
+        elif group:
+            cross_loaded[k]=l
+    def pick(pool):
+        if len(pool) == 1:
+            return next(iter(pool)), False
+        ords={k:_recv_ord(l["rec"]) for k,l in pool.items()}
+        mx=max(ords.values())
+        top=[k for k,o in ords.items() if o == mx]
+        if len(top) == 1 and mx >= 0:
+            return top[0], True
+        return None, False
+    if same_loaded:
+        k, latest=pick(same_loaded)
+        if k is not None:
+            return k, ("ts-latest" if latest else "ts"), info, None, region
+        return None, None, info, None, None
+    if cross_loaded:
+        k, latest=pick(cross_loaded)
+        if k is not None:
+            rg=where_loaded(k)
+            return k, "ts-cross", info, None, rg
+        return None, None, info, None, None
+    k, latest=pick(by_key)
+    if k is not None:
+        return None, "ts-outside", info, by_key[k]["rec"], None
+    return None, None, info, None, None
+
 def link_supplement(ckey, a_recs, b_recs, tpc_by_tree):
     """Extra links for a C row that plain matching left unmatched / ambiguous.
     Returns (mkey, how, tpc_info).
@@ -532,12 +632,16 @@ def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=N
         base_regions=list(dict.fromkeys(list(a_map)+list(b_map)))
         c_map=distribute_supplement(c_map, a_map, b_map, base_regions)
     tpc_links={}
+    ts_links={}
     if c_path:
         base_regions=list(dict.fromkeys(list(a_map)+list(b_map)))
         for wb_x in (wb_a, wb_b):
             for rg, trees in collect_tpc_links(wb_x, group, base_regions).items():
                 for tree, links in trees.items():
                     tpc_links.setdefault(rg, {}).setdefault(tree, []).extend(links)
+        for wb_x, label in (((wb_a, "A"), (wb_b, "B")) if group == "KC & WTT" else ()):
+            for tree, links in collect_ts_links(wb_x, label, group).items():
+                ts_links.setdefault(tree, []).extend(links)
     if not a_map and not b_map:
         raise ValueError(f"兩邊都讀唔到 Case No./Tree ID。A={wb_a.sheetnames} B={wb_b.sheetnames}")
     if group:
@@ -569,6 +673,9 @@ def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=N
         a_recs = remap(a_recs, b_by_tree)
         b_recs = remap(b_recs, a_by_tree)
         loaded[region]["a_recs"], loaded[region]["b_recs"] = a_recs, b_recs
+    region_maps={rg:(loaded[rg]["a_recs"], loaded[rg]["b_recs"]) for rg in regions}
+    for region in regions:
+        a_recs, b_recs = loaded[region]["a_recs"], loaded[region]["b_recs"]
         removal_rows=[]
         if c_path:
             region_tpc=dict(tpc_links.get(region, {}))
@@ -594,7 +701,36 @@ def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=N
                             f, cf = enrich_from_supplement(side[mkey], c_rec)
                             if side[mkey] is base:
                                 filled, conflicts = f, cf
-                removal_rows.append(dict(ckey=ckey, c=c_rec, mkey=mkey, how=how, base=base, filled=filled, conflicts=conflicts, tpc=tpc_info))
+                ts_info=None; ts_how=None
+                if ts_links:
+                    tk, thow, ts_info, tbase, treg = ts_link_supplement(ckey, region, ts_links, group, region_maps)
+                    ts_how=thow
+                    if thow in ("ts", "ts-latest"):
+                        if not (mkey is not None and tk == mkey and how in ("exact","tree","tree+weekly","alias","tpc")):
+                            mkey, how = tk, thow
+                            base = b_recs.get(mkey) or a_recs.get(mkey)
+                            filled=[]; conflicts=[]
+                            for side in (a_recs, b_recs):
+                                if mkey in side:
+                                    f, cf = enrich_from_supplement(side[mkey], c_rec)
+                                    if side[mkey] is base:
+                                        filled, conflicts = f, cf
+                    elif thow == "ts-cross" and how in ("unmatched", "ambiguous", "tpc-only"):
+                        mkey, how = tk, thow
+                        a2, b2 = region_maps[treg]
+                        base = b2.get(mkey) or a2.get(mkey)
+                        filled=[]; conflicts=[]
+                        for side in (a2, b2):
+                            if mkey in side:
+                                f, cf = enrich_from_supplement(side[mkey], c_rec)
+                                if side[mkey] is base:
+                                    filled, conflicts = f, cf
+                        if ts_info is not None:
+                            ts_info=dict(ts_info, matched_region=treg)
+                    elif thow == "ts-outside" and how in ("unmatched", "ambiguous", "tpc-only"):
+                        how = thow
+                        base = tbase
+                removal_rows.append(dict(ckey=ckey, c=c_rec, mkey=mkey, how=how, base=base, filled=filled, conflicts=conflicts, tpc=tpc_info, ts=ts_info))
             loaded[region]["removal_rows"]=removal_rows
         a_set, b_set = set(a_recs), set(b_recs)
         only_a, only_b = sorted(a_set-b_set), sorted(b_set-a_set)
@@ -678,16 +814,24 @@ def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=N
             headers=["Region","C Case No.","C Tree ID","Estate","配對結果","配對 Case No.","配對 Tree ID",
                      "C Mitigation","原 Mitigation","C Case deadline","原 Case deadline",
                      "C Removal date","原 Works Completion Date","C 補充咗","C 與原資料不同",
-                     "A TPC/Non-TPC 工作表","TPC 工作表 Case No.","TPC Case 同 C 一樣"]
+                     "A TPC/Non-TPC 工作表","TPC 工作表 Case No.","TPC Case 同 C 一樣",
+                     "TS regular inspection Case No.","TS 來源文件","TS 所在 Region"]
             ws3.append(headers); style_header(ws3)
             green=PatternFill("solid", fgColor="E2EFDA"); amber=PatternFill("solid", fgColor="FFF2CC"); grey=PatternFill("solid", fgColor="EDEDED")
             blue=PatternFill("solid", fgColor="DDEBF7")
             for rr in loaded[region].get("removal_rows", []):
                 c_rec=rr["c"]; base=rr["base"] or {}; mkey=rr["mkey"]
                 tpc=rr.get("tpc") or {}
+                ts=rr.get("ts") or {}
+                label=MATCH_LABEL.get(rr["how"], rr["how"])
+                if ts.get("matched_region"):
+                    label=f"{label}（{ts['matched_region']}）"
+                mcase=mkey[0] if mkey else ""
+                if ts.get("cases") and rr["how"] not in ("ts","ts-latest","ts-cross","ts-outside") and not (mcase and mcase in ts["cases"]):
+                    label=f"{label}；另有 TS regular inspection"
                 ws3.append([
                     region, rr["ckey"][0], rr["ckey"][1], c_rec.get("Estate") or base.get("Estate"),
-                    MATCH_LABEL.get(rr["how"], rr["how"]),
+                    label,
                     mkey[0] if mkey else "", mkey[1] if mkey else "",
                     c_rec.get("Mitigation"), base.get("Mitigation"),
                     c_rec.get("Case deadline"), base.get("Case deadline"),
@@ -695,8 +839,9 @@ def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=N
                     ", ".join(rr["filled"]), ", ".join(rr["conflicts"]),
                     ", ".join(tpc.get("sheets", [])), ", ".join(tpc.get("cases", [])),
                     ("是" if tpc.get("case_same") else "否") if tpc else "",
+                    ", ".join(ts.get("cases", [])), ", ".join(ts.get("srcs", [])), ", ".join(ts.get("regions", [])),
                 ])
-                fill = green if rr["how"] in ("exact","tree","tree+weekly","alias","tpc") else (blue if rr["how"]=="tpc-only" else (amber if rr["how"]=="ambiguous" else grey))
+                fill = green if rr["how"] in ("exact","tree","tree+weekly","alias","tpc","ts","ts-latest") else (blue if rr["how"] in ("tpc-only","ts-cross","ts-outside") else (amber if rr["how"]=="ambiguous" else grey))
                 for cell in ws3[ws3.max_row]: cell.fill=fill
             auto_width(ws3)
     out.save(output_path)
@@ -711,6 +856,10 @@ MATCH_LABEL = {
     "alias": "Case 別名配對（括號內 Case／Non TPC/TPC Case Number）",
     "tpc": "經 A 嘅 TPC/Non-TPC 工作表配對",
     "tpc-only": "A 嘅 TPC/Non-TPC 工作表有，但週報／Summary 冇此 Tree ID",
+    "ts": "經 TS regular inspection 配對",
+    "ts-latest": "TS regular inspection 多個 Case，用最新 Date Received",
+    "ts-cross": "TS regular inspection 喺同組另一個 Region",
+    "ts-outside": "TS regular inspection 有此 Tree ID（範圍外／未載入），冇加入 A/B 對比",
 }
 
 def parse_month(s, end=False):

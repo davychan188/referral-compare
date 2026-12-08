@@ -74,7 +74,7 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
 </head>
 <body>
 <header>
-  <h1>Referral Cases 對比 <span id="buildVer" style="font-size:12px;font-weight:600;opacity:.85;margin-left:8px">build 20261208b</span></h1>
+  <h1>Referral Cases 對比 <span id="buildVer" style="font-size:12px;font-weight:600;opacity:.85;margin-left:8px">build 20261208c</span></h1>
   <p>對比 Housing Referral Excel（Case No. + Tree ID）。可揀組別 KC &amp; WTT 或 TY &amp; TNS，用 2 份或 3 份文件（公司週報、Summary、Tree Removal Progress）。資料只在瀏覽器處理，不會上傳。</p>
 </header>
 <div class="wrap">
@@ -239,6 +239,10 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
     alias: "Case 別名配對（括號內 Case／Non TPC/TPC Case Number）",
     tpc: "經 A 嘅 TPC/Non-TPC 工作表配對",
     "tpc-only": "A 嘅 TPC/Non-TPC 工作表有，但週報／Summary 冇此 Tree ID",
+    ts: "經 TS regular inspection 配對",
+    "ts-latest": "TS regular inspection 多個 Case，用最新 Date Received",
+    "ts-cross": "TS regular inspection 喺同組另一個 Region",
+    "ts-outside": "TS regular inspection 有此 Tree ID（範圍外／未載入），冇加入 A/B 對比",
   };
   const ENRICH_COLS = ["Mitigation", "Works Completion Date", "Case deadline"];
 
@@ -320,6 +324,89 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
       }
     }
     return out;
+  }
+
+  // KC & WTT: rows whose Source of Referral is "TS regular inspection" are trees slated for
+  // removal and correspond to Tree Removal Progress (C). Case / spacing insensitive.
+  function isTsRegular(rec) {
+    const s = String(rec["Source of Referral"] ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+    return s === "ts regular inspection";
+  }
+  function collectTsLinks(wb, label, group) {
+    // All rows (no date scope). Returns {tree: [{key, rec, region, src}]}; region "" when unknown.
+    const out = {};
+    const regs = group ? GROUPS[group] : null;
+    const hidden = hiddenSheetNames(wb);
+    for (const name0 of wb.SheetNames) {
+      const name = name0.trim();
+      const nl = name.toLowerCase();
+      if (nl.startsWith("old") || nl.includes("crystal") || isTpcSheet(nl) || hidden.has(name0)) continue;
+      const recs = loadSheetFromRows(sheetToRows(wb.Sheets[name0]), null, null, name0);
+      const sheetRegion = regs && regs.includes(name) ? name : null;
+      for (const [k, r] of Object.entries(recs)) {
+        const tree = splitKey(k)[1];
+        if (!tree || !isTsRegular(r)) continue;
+        const rowRegion = String(r["Region"] ?? "").trim();
+        let region = rowRegion;
+        if (regs && !regs.includes(rowRegion)) region = sheetRegion || "";
+        out[tree] = out[tree] || [];
+        out[tree].push({ key: k, rec: r, region, src: label });
+      }
+    }
+    return out;
+  }
+  function recvOrd(rec) {
+    const d = rec["Date Received"];
+    if (d instanceof Date && !isNaN(d)) return Math.floor(d.getTime() / 86400000);
+    return -1;
+  }
+  function tsLinkSupplement(ckey, region, tsByTree, group, regionMaps) {
+    // regionMaps: {region: [aRecs, bRecs]}. Returns [mkey, how, info, baseRec, baseRegion].
+    const tree = splitKey(ckey)[1];
+    const links = (tsByTree && tsByTree[tree]) || [];
+    if (!links.length) return [null, null, null, null, null];
+    const byKey = {};
+    for (const l of links) if (!(l.key in byKey)) byKey[l.key] = l;
+    const whereLoaded = k => {
+      for (const [rg, sides] of Object.entries(regionMaps)) {
+        if (Object.prototype.hasOwnProperty.call(sides[1], k) || Object.prototype.hasOwnProperty.call(sides[0], k)) return rg;
+      }
+      return null;
+    };
+    const info = {
+      cases: [...new Set(Object.keys(byKey).map(k => splitKey(k)[0]))].filter(Boolean).sort(),
+      srcs: [...new Set(links.map(l => l.src))].sort(),
+      regions: [...new Set(links.map(l => l.region).filter(Boolean))].sort(),
+    };
+    const sameLoaded = {}, crossLoaded = {};
+    for (const [k, l] of Object.entries(byKey)) {
+      const rg = whereLoaded(k);
+      if (rg == null) continue;
+      if (rg === region) sameLoaded[k] = l;
+      else if (group) crossLoaded[k] = l;
+    }
+    const pick = pool => {
+      const ks = Object.keys(pool);
+      if (ks.length === 1) return [ks[0], false];
+      const ords = ks.map(k => recvOrd(pool[k].rec));
+      const mx = Math.max(...ords);
+      const top = ks.filter((k, i) => ords[i] === mx);
+      if (top.length === 1 && mx >= 0) return [top[0], true];
+      return [null, false];
+    };
+    if (Object.keys(sameLoaded).length) {
+      const [k, latest] = pick(sameLoaded);
+      if (k != null) return [k, latest ? "ts-latest" : "ts", info, null, region];
+      return [null, null, info, null, null];
+    }
+    if (Object.keys(crossLoaded).length) {
+      const [k, latest] = pick(crossLoaded);
+      if (k != null) return [k, "ts-cross", info, null, whereLoaded(k)];
+      return [null, null, info, null, null];
+    }
+    const [k] = pick(byKey);
+    if (k != null) return [null, "ts-outside", info, byKey[k].rec, null];
+    return [null, null, info, null, null];
   }
 
   function aliasHits(ckey, recs) {
@@ -935,6 +1022,14 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
           }
         }
       }
+      const tsLinks = {};
+      if (bufC && group === "KC & WTT") {
+        for (const [wbX, label] of [[wbA, "A"], [wbB, "B"]]) {
+          for (const [tree, links] of Object.entries(collectTsLinks(wbX, label, group))) {
+            tsLinks[tree] = (tsLinks[tree] || []).concat(links);
+          }
+        }
+      }
       if (!Object.keys(aMap).length && !Object.keys(bMap).length) {
         throw new Error("兩邊都讀唔到 Case No./Tree ID。A=" + wbA.SheetNames.join(",") + " B=" + wbB.SheetNames.join(","));
       }
@@ -956,6 +1051,12 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
         const aByTree = byTree(aRecs), bByTree = byTree(bRecs);
         aRecs = remapEmptyCase(aRecs, bByTree);
         bRecs = remapEmptyCase(bRecs, aByTree);
+        loaded[region] = { aRecs, bRecs };
+      }
+      const regionMaps = {};
+      for (const rg of regions) regionMaps[rg] = [loaded[rg].aRecs, loaded[rg].bRecs];
+      for (const region of regions) {
+        let { aRecs, bRecs } = loaded[region];
         const removalRows = [];
         if (bufC) {
           const regionTpc = Object.assign({}, tpcLinks[region] || {});
@@ -985,7 +1086,40 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
                 }
               }
             }
-            removalRows.push({ ckey, c: cRec, mkey, how, base, filled, conflicts, tpc: tpcInfo });
+            let tsInfo = null;
+            if (Object.keys(tsLinks).length) {
+              const [tk, thow, tinfo, tbase, treg] = tsLinkSupplement(ckey, region, tsLinks, group, regionMaps);
+              tsInfo = tinfo;
+              if (thow === "ts" || thow === "ts-latest") {
+                if (!(mkey != null && tk === mkey)) {
+                  mkey = tk; how = thow;
+                  base = bRecs[mkey] || aRecs[mkey] || null;
+                  filled = []; conflicts = [];
+                  for (const side of [aRecs, bRecs]) {
+                    if (Object.prototype.hasOwnProperty.call(side, mkey)) {
+                      const [f, cf] = enrichFromSupplement(side[mkey], cRec);
+                      if (side[mkey] === base) { filled = f; conflicts = cf; }
+                    }
+                  }
+                }
+              } else if (thow === "ts-cross" && ["unmatched", "ambiguous", "tpc-only"].includes(how)) {
+                mkey = tk; how = thow;
+                const [a2, b2] = regionMaps[treg];
+                base = b2[mkey] || a2[mkey] || null;
+                filled = []; conflicts = [];
+                for (const side of [a2, b2]) {
+                  if (Object.prototype.hasOwnProperty.call(side, mkey)) {
+                    const [f, cf] = enrichFromSupplement(side[mkey], cRec);
+                    if (side[mkey] === base) { filled = f; conflicts = cf; }
+                  }
+                }
+                if (tsInfo) tsInfo = Object.assign({}, tsInfo, { matchedRegion: treg });
+              } else if (thow === "ts-outside" && ["unmatched", "ambiguous", "tpc-only"].includes(how)) {
+                how = thow;
+                base = tbase;
+              }
+            }
+            removalRows.push({ ckey, c: cRec, mkey, how, base, filled, conflicts, tpc: tpcInfo, ts: tsInfo });
           }
         }
         const aSet = new Set(Object.keys(aRecs));
@@ -1064,7 +1198,7 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
       }
       if (opts.removalClass) {
         const how = (opts.removalHow || [])[ri];
-        trClass = MATCHED_HOWS.includes(how) ? " class=\"rm-ok\"" : (how === "tpc-only" ? " class=\"rm-tpc\"" : (how === "ambiguous" ? " class=\"rm-amb\"" : " class=\"rm-none\""));
+        trClass = MATCHED_HOWS.includes(how) ? " class=\"rm-ok\"" : ((how === "tpc-only" || TS_ONLY_HOWS.includes(how)) ? " class=\"rm-tpc\"" : (how === "ambiguous" ? " class=\"rm-amb\"" : " class=\"rm-none\""));
       }
       const cells = row.map((c, i) => {
         let cls = "";
@@ -1076,11 +1210,13 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
     return `<div class="table-wrap"><table class="excel"><thead><tr>${th}</tr></thead><tbody>${body}</tbody></table></div>`;
   }
 
-  const MATCHED_HOWS = ["exact", "tree", "tree+weekly", "alias", "tpc"];
+  const MATCHED_HOWS = ["exact", "tree", "tree+weekly", "alias", "tpc", "ts", "ts-latest"];
+  const TS_ONLY_HOWS = ["ts-cross", "ts-outside"];
   const REMOVAL_HEADERS = ["Region", "C Case No.", "C Tree ID", "Estate", "配對結果", "配對 Case No.", "配對 Tree ID",
     "C Mitigation", "原 Mitigation", "C Case deadline", "原 Case deadline",
     "C Removal date", "原 Works Completion Date", "C 補充咗", "C 與原資料不同",
-    "A TPC/Non-TPC 工作表", "TPC 工作表 Case No.", "TPC Case 同 C 一樣"];
+    "A TPC/Non-TPC 工作表", "TPC 工作表 Case No.", "TPC Case 同 C 一樣",
+    "TS regular inspection Case No.", "TS 來源文件", "TS 所在 Region"];
   function removalDisplayRows(region, rows) {
     return (rows || []).map(rr => {
       const c = rr.c || {};
@@ -1088,23 +1224,31 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
       const [cc, ct] = splitKey(rr.ckey);
       const [mc, mt] = rr.mkey != null ? splitKey(rr.mkey) : ["", ""];
       const tpc = rr.tpc || null;
+      const ts = rr.ts || null;
+      let label = MATCH_LABEL[rr.how] || rr.how;
+      if (ts && ts.matchedRegion) label += `（${ts.matchedRegion}）`;
+      if (ts && (ts.cases || []).length && !["ts", "ts-latest", "ts-cross", "ts-outside"].includes(rr.how) && !(mc && ts.cases.includes(mc))) {
+        label += "；另有 TS regular inspection";
+      }
       return {
         how: rr.how,
         values: [region, cc, ct, c["Estate"] || base["Estate"] || "",
-          MATCH_LABEL[rr.how] || rr.how, mc, mt,
+          label, mc, mt,
           c["Mitigation"], base["Mitigation"], c["Case deadline"], base["Case deadline"],
           c["Works Completion Date"], base["Works Completion Date"],
           (rr.filled || []).join(", "), (rr.conflicts || []).join(", "),
           tpc ? (tpc.sheets || []).join(", ") : "", tpc ? (tpc.cases || []).join(", ") : "",
-          tpc ? (tpc.caseSame ? "是" : "否") : ""],
+          tpc ? (tpc.caseSame ? "是" : "否") : "",
+          ts ? (ts.cases || []).join(", ") : "", ts ? (ts.srcs || []).join(", ") : "", ts ? (ts.regions || []).join(", ") : ""],
       };
     });
   }
   function removalCounts(rows) {
-    const n = { matched: 0, tpcOnly: 0, ambiguous: 0, unmatched: 0, filled: 0, conflicts: 0 };
+    const n = { matched: 0, tpcOnly: 0, tsOnly: 0, ambiguous: 0, unmatched: 0, filled: 0, conflicts: 0 };
     for (const rr of rows || []) {
       if (MATCHED_HOWS.includes(rr.how)) n.matched++;
       else if (rr.how === "tpc-only") n.tpcOnly++;
+      else if (TS_ONLY_HOWS.includes(rr.how)) n.tsOnly++;
       else if (rr.how === "ambiguous") n.ambiguous++;
       else n.unmatched++;
       if ((rr.filled || []).length) n.filled++;
@@ -1198,7 +1342,7 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
       if (L.hasC && L.removalRows.length) {
         const rr = removalDisplayRows(region, L.removalRows);
         const n = removalCounts(L.removalRows);
-        html += `<details class="block" open><summary>${esc(name_c)} 對照（${rr.length}）：配對到週報／Summary ${n.matched}　A 嘅 TPC/Non-TPC 工作表有（週報／Summary 冇）${n.tpcOnly}　未能確定 ${n.ambiguous}　都冇 ${n.unmatched}　補充咗資料 ${n.filled}　同原資料唔同 ${n.conflicts}</summary>`;
+        html += `<details class="block" open><summary>${esc(name_c)} 對照（${rr.length}）：配對到週報／Summary ${n.matched}　A 嘅 TPC/Non-TPC 工作表有（週報／Summary 冇）${n.tpcOnly}${n.tsOnly ? `　TS regular inspection 有（另一 Region／範圍外）${n.tsOnly}` : ""}　未能確定 ${n.ambiguous}　都冇 ${n.unmatched}　補充咗資料 ${n.filled}　同原資料唔同 ${n.conflicts}</summary>`;
         html += renderTable(REMOVAL_HEADERS, rr.map(x => x.values), { removalClass: true, removalHow: rr.map(x => x.how) });
         html += `<div class="hint">C 只會補 A、B 原本空白嘅 Mitigation、Works Completion Date（＝C 嘅 Removal date）、Case deadline；兩邊都有而且唔同時唔會覆蓋，只會喺「C 與原資料不同」列出。C 唔會當作新 Case 加入第 1 部分。C 唔受日期範圍限制。Mitigation 寫法 C.NonTPC／Non TPC／non-TPC 當一樣；TPC 同理。</div>`;
         html += `</details>`;
@@ -1416,7 +1560,7 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
       if (loaded[region].hasC && loaded[region].removalRows.length) {
         const rmSpecs = [{ kind: "header", values: REMOVAL_HEADERS.slice() }];
         for (const x of removalDisplayRows(region, loaded[region].removalRows)) {
-          const fill = MATCHED_HOWS.includes(x.how) ? "E2EFDA" : (x.how === "tpc-only" ? "DDEBF7" : (x.how === "ambiguous" ? "FFF2CC" : "EDEDED"));
+          const fill = MATCHED_HOWS.includes(x.how) ? "E2EFDA" : ((x.how === "tpc-only" || TS_ONLY_HOWS.includes(x.how)) ? "DDEBF7" : (x.how === "ambiguous" ? "FFF2CC" : "EDEDED"));
           rmSpecs.push({ kind: "data", fill, values: excelDisplayRow(x.values) });
         }
         detailSheets.push({
