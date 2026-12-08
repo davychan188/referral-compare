@@ -17,6 +17,8 @@ header h1{margin:0;font-size:18px}
 header p{margin:4px 0 0;opacity:.85;font-size:13px}
 .wrap{max-width:1280px;margin:0 auto;padding:16px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}
+.grid3{grid-template-columns:1fr 1fr 1fr}
+@media(max-width:1000px){.grid3{grid-template-columns:1fr}}
 @media(max-width:800px){.grid{grid-template-columns:1fr}}
 .card{background:#fff;border-radius:14px;padding:14px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
 .drop{border:2px dashed var(--line);border-radius:12px;padding:14px;margin-top:4px;background:#f8faf8;font-size:12px;color:#475569;text-align:center;cursor:pointer;min-height:72px}
@@ -56,6 +58,9 @@ table.excel tbody tr:nth-child(even) td{background:#fafdfa}
 table.excel td.changed{background:#fff2cc;font-weight:600}
 table.excel tr.risk-open td{background:#fde8d0}
 table.excel tr.risk-done td{background:#e8f8ec}
+table.excel tr.rm-ok td{background:#e2efda}
+table.excel tr.rm-amb td{background:#fff2cc}
+table.excel tr.rm-none td{background:#ededed}
 .badge{display:inline-block;min-width:1.6em;padding:1px 8px;border-radius:999px;background:#ecfdf3;color:var(--ok);font-weight:800;font-size:12px}
 .badge.warn{background:#fff7ed;color:var(--warn)}
 .badge.bad{background:#fef2f2;color:var(--bad)}
@@ -68,13 +73,25 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
 </head>
 <body>
 <header>
-  <h1>Referral Cases 對比 <span id="buildVer" style="font-size:12px;font-weight:600;opacity:.85;margin-left:8px">build 20261125a</span></h1>
-  <p>對比兩份 Housing Referral Excel（Case No. + Tree ID）。資料只在瀏覽器處理，不會上傳。</p>
+  <h1>Referral Cases 對比 <span id="buildVer" style="font-size:12px;font-weight:600;opacity:.85;margin-left:8px">build 20261208a</span></h1>
+  <p>對比 Housing Referral Excel（Case No. + Tree ID）。可揀組別 KC &amp; WTT 或 TY &amp; TNS，用 2 份或 3 份文件（公司週報、Summary、Tree Removal Progress）。資料只在瀏覽器處理，不會上傳。</p>
 </header>
 <div class="wrap">
-  <div class="grid">
+  <div class="card">
+    <div class="opts">
+      <div class="opt-group">
+        <div class="card-label">對比組別</div>
+        <label><input type="radio" name="group" value="" checked> 一般（全部工作表，不分組）</label>
+        <label><input type="radio" name="group" value="KC &amp; WTT"> KC &amp; WTT</label>
+        <label><input type="radio" name="group" value="TY &amp; TNS"> TY &amp; TNS</label>
+        <div class="hint" id="groupHint">一般：每個工作表當一個區域。揀組別：只比較該組嘅區域（KC／WTT 或 TY／TNS），Summary、TNS.TY、Tree Removal 按 Region 欄分區；略過 old_*、Crystal、TPC 同隱藏工作表。</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid grid3">
     <div class="card">
-      <label class="card-label">A 公司 Excel</label>
+      <label class="card-label" id="titleA">A 公司 Excel</label>
       <div class="drop" id="dropA" tabindex="0">
         <div class="title">拖放或點擊選擇</div>
         <div class="fname empty" id="nameA">尚未選擇</div>
@@ -85,7 +102,7 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
       </div>
     </div>
     <div class="card">
-      <label class="card-label">B 公司 Excel</label>
+      <label class="card-label" id="titleB">B 公司 Excel</label>
       <div class="drop" id="dropB" tabindex="0">
         <div class="title">拖放或點擊選擇</div>
         <div class="fname empty" id="nameB">尚未選擇</div>
@@ -95,9 +112,22 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
         <input type="text" id="labelB" value="B公司" placeholder="B公司">
       </div>
     </div>
+    <div class="card">
+      <label class="card-label" id="titleC">C Tree Removal Progress（可選，第 3 份）</label>
+      <div class="drop" id="dropC" tabindex="0">
+        <div class="title">拖放或點擊選擇</div>
+        <div class="fname empty" id="nameC">尚未選擇（可留空＝兩份對比）</div>
+      </div>
+      <div class="field">
+        <label class="card-label" for="labelC">C 名稱</label>
+        <input type="text" id="labelC" value="Tree Removal Progress" placeholder="Tree Removal Progress">
+      </div>
+      <button type="button" class="btn btn2 btn-sm" id="btnClearC">清除 C</button>
+    </div>
   </div>
   <input type="file" id="fileA" accept=".xlsx,.xls,.xlsm" hidden>
   <input type="file" id="fileB" accept=".xlsx,.xls,.xlsm" hidden>
+  <input type="file" id="fileC" accept=".xlsx,.xls,.xlsm" hidden>
 
   <div class="card">
     <div class="opts">
@@ -158,6 +188,15 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
     "actual completion date": "Works Completion Date",
     "remarks": "Remarks",
     "region": "Region",
+    "tree removal authovy": "Mitigation",
+    "tree removal authority": "Mitigation",
+    "approval granted": "Approval Date",
+    "date of approval to ts contactor": "Approval Date",
+    "deadline": "Case deadline",
+    "anticipated date of completion": "Case deadline",
+    "removal date": "Works Completion Date",
+    "actual date of completion": "Works Completion Date",
+    "estate / project": "Estate",
   };
   const WORD_NORMALIZE = [
     [/\bbranches\b/g, "branch"], [/\btwigs\b/g, "twig"], [/\bleaves\b/g, "leaf"],
@@ -178,13 +217,140 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
   const fileB = document.getElementById("fileB");
   const nameA = document.getElementById("nameA");
   const nameB = document.getElementById("nameB");
+  const dropC = document.getElementById("dropC");
+  const fileC = document.getElementById("fileC");
+  const nameC = document.getElementById("nameC");
   const btnCompare = document.getElementById("btnCompare");
   const btnDownload = document.getElementById("btnDownload");
   const out = document.getElementById("out");
   const statusEl = document.getElementById("status");
   const monthRange = document.getElementById("monthRange");
 
-  let bufA = null, bufB = null, lastResult = null;
+  let bufA = null, bufB = null, bufC = null, lastResult = null;
+
+  const GROUPS = { "KC & WTT": ["KC", "WTT"], "TY & TNS": ["TY", "TNS"] };
+  const MATCH_LABEL = {
+    exact: "完全配對（Case No. + Tree ID）",
+    tree: "Tree ID 唯一配對",
+    "tree+weekly": "Tree ID 多個，用週報鎖定一個",
+    ambiguous: "Tree ID 對到多個，未能確定",
+    unmatched: "A、B 都冇此 Tree ID",
+  };
+  const ENRICH_COLS = ["Mitigation", "Works Completion Date", "Case deadline"];
+
+  function getGroup() {
+    const el = document.querySelector('input[name="group"]:checked');
+    return el ? el.value : "";
+  }
+
+  function hiddenSheetNames(wb) {
+    const set = new Set();
+    const meta = (wb.Workbook && wb.Workbook.Sheets) || [];
+    meta.forEach((s, i) => {
+      if (s && s.Hidden) set.add(wb.SheetNames[i]);
+    });
+    return set;
+  }
+
+  function isAuxSheet(name, hidden) {
+    if (hidden) return true;
+    const n = String(name || "").trim().toLowerCase();
+    return n.startsWith("old") || n.includes("crystal") || n.includes("tpc");
+  }
+
+  function alignGroupRegions(rawMap, group, hiddenNames) {
+    const regs = GROUPS[group];
+    const out = {};
+    regs.forEach(r => { out[r] = {}; });
+    const hidden = hiddenNames || new Set();
+    for (const [name, recs] of Object.entries(rawMap)) {
+      if (isAuxSheet(name, hidden.has(name))) continue;
+      const sheetRegion = regs.includes(name.trim()) ? name.trim() : null;
+      for (const [k, r] of Object.entries(recs)) {
+        const rowRegion = String(r["Region"] ?? "").trim();
+        let target = sheetRegion;
+        if (regs.includes(rowRegion) && sheetRegion == null) target = rowRegion;
+        if (target && regs.includes(target)) out[target][k] = r;
+      }
+    }
+    return out;
+  }
+
+  function byTree(recs) {
+    const idx = {};
+    for (const k of Object.keys(recs)) {
+      const tree = splitKey(k)[1];
+      if (tree) (idx[tree] = idx[tree] || []).push(k);
+    }
+    return idx;
+  }
+
+  function remapEmptyCase(recs, otherByTree) {
+    const out = {};
+    for (const [k, r] of Object.entries(recs)) {
+      const [c, tree] = splitKey(k);
+      if (c === "" && tree && otherByTree[tree] && otherByTree[tree].length === 1) {
+        out[otherByTree[tree][0]] = r;
+      } else {
+        out[k] = r;
+      }
+    }
+    return out;
+  }
+
+  // Generic mode (no group): a supplemental sheet named e.g. "Sheet1" / "Tree Removal Progress"
+  // is re-bucketed into the A/B regions by its Region column, then by which region holds its Tree ID.
+  function distributeSupplement(cMap, aMap, bMap, baseRegions) {
+    const out = {};
+    for (const [name, recs] of Object.entries(cMap)) {
+      const sheetRegion = baseRegions.includes(name.trim()) ? name.trim() : null;
+      for (const [k, r] of Object.entries(recs)) {
+        let target = sheetRegion;
+        const rowRegion = String(r["Region"] ?? "").trim();
+        if (target == null && baseRegions.includes(rowRegion)) target = rowRegion;
+        if (target == null) {
+          const tree = splitKey(k)[1];
+          const hits = baseRegions.filter(reg =>
+            Object.keys(aMap[reg] || {}).some(x => splitKey(x)[1] === tree) ||
+            Object.keys(bMap[reg] || {}).some(x => splitKey(x)[1] === tree));
+          if (hits.length === 1) target = hits[0];
+        }
+        if (target == null) target = name;
+        (out[target] = out[target] || {})[k] = r;
+      }
+    }
+    return out;
+  }
+
+  function matchSupplement(ckey, aRecs, bRecs) {
+    if (ckey in bRecs || ckey in aRecs) return [ckey, "exact"];
+    const tree = splitKey(ckey)[1];
+    if (!tree) return [null, "unmatched"];
+    const bC = Object.keys(bRecs).filter(k => splitKey(k)[1] === tree);
+    const aC = Object.keys(aRecs).filter(k => splitKey(k)[1] === tree);
+    if (bC.length === 1) return [bC[0], "tree"];
+    if (bC.length > 1) {
+      const inter = bC.filter(k => k in aRecs);
+      if (inter.length === 1) return [inter[0], "tree+weekly"];
+      return [null, "ambiguous"];
+    }
+    if (aC.length === 1) return [aC[0], "tree"];
+    if (aC.length > 1) return [null, "ambiguous"];
+    return [null, "unmatched"];
+  }
+
+  function enrichFromSupplement(target, cRec) {
+    const filled = [], conflicts = [];
+    for (const col of ENRICH_COLS) {
+      const cv = cRec[col];
+      if (cv == null) continue;
+      const tv = target[col];
+      if (tv == null) { target[col] = cv; filled.push(col); }
+      else if (!valuesEqual(col, tv, cv)) conflicts.push(col);
+    }
+    return [filled, conflicts];
+  }
+
 
   function s(v) { return String(v ?? "").trim(); }
   function esc(v) {
@@ -261,6 +427,11 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
     if (s2 === "estate") return "Estate";
     if (s2.includes("remarks")) return "Remarks";
     if (s2 === "region") return "Region";
+    if (s2.includes("removal date") || s2.includes("actual date of completion")) return "Works Completion Date";
+    if (s2.includes("approval") && s2.includes("date")) return "Approval Date";
+    if (s2.includes("anticipated date of completion")) return "Case deadline";
+    if (s2.includes("tree removal")) return "Mitigation";
+    if (s2.includes("estate")) return "Estate";
     return String(h).trim();
   }
 
@@ -403,14 +574,14 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
     for (let i = 0; i < maxScan; i++) {
       const row = rows[i] || [];
       const cand = row.map(normHeader);
-      if (cand.includes("Case No.") && cand.includes("Tree ID")) {
+      if (cand.includes("Tree ID") && (cand.includes("Case No.") || cand.includes("Region") || cand.includes("Estate"))) {
         headers = cand;
         headerIdx = i;
         break;
       }
     }
     if (!headers) return {};
-    const ci = headers.indexOf("Case No.");
+    const ci = headers.includes("Case No.") ? headers.indexOf("Case No.") : -1;
     const ti = headers.indexOf("Tree ID");
     const records = {};
     for (let r = headerIdx + 1; r < rows.length; r++) {
@@ -420,11 +591,17 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
         if (row[i] != null && String(row[i]).trim() !== "") { empty = false; break; }
       }
       if (empty) continue;
-      const key = makeKey(ci < row.length ? row[ci] : null, ti < row.length ? row[ti] : null);
+      const caseVal = (ci >= 0 && ci < row.length) ? row[ci] : null;
+      const key = makeKey(caseVal, ti < row.length ? row[ti] : null);
       if (key === "\0") continue;
       const rec = {};
       for (let i = 0; i < headers.length; i++) {
-        if (headers[i]) rec[headers[i]] = normVal(i < row.length ? row[i] : null);
+        const h = headers[i];
+        if (!h) continue;
+        const v = normVal(i < row.length ? row[i] : null);
+        // Duplicate canonical headers: keep the first non-empty value (same as Python).
+        if (Object.prototype.hasOwnProperty.call(rec, h) && rec[h] != null) continue;
+        rec[h] = v;
       }
       const d = rec["Date Received"];
       if (d instanceof Date) {
@@ -551,6 +728,10 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
         bufA = e.target.result;
         nameA.textContent = file.name;
         nameA.classList.remove("empty");
+      } else if (which === "C") {
+        bufC = e.target.result;
+        nameC.textContent = file.name;
+        nameC.classList.remove("empty");
       } else {
         bufB = e.target.result;
         nameB.textContent = file.name;
@@ -565,6 +746,32 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
 
   wireDrop(dropA, fileA, "A");
   wireDrop(dropB, fileB, "B");
+  wireDrop(dropC, fileC, "C");
+
+  const ROLE_TITLES = {
+    "": ["A 公司 Excel", "B 公司 Excel", "C Tree Removal Progress（可選，第 3 份）"],
+    "KC & WTT": ["A 公司週報（KC / WTT 工作表）", "B Summary（Region：KC & WTT）", "C 移除樹木清單（Region / Tree no.）（可選）"],
+    "TY & TNS": ["A 公司週報（TY / TNS 工作表）", "B Summary（TNS.TY 工作表）", "C Tree Removal Progress（可選）"],
+  };
+  function applyGroupTitles() {
+    const titles = ROLE_TITLES[getGroup()] || ROLE_TITLES[""];
+    document.getElementById("titleA").textContent = titles[0];
+    document.getElementById("titleB").textContent = titles[1];
+    document.getElementById("titleC").textContent = titles[2];
+    lastResult = null;
+    btnDownload.disabled = true;
+    out.innerHTML = "";
+    statusEl.innerHTML = "";
+  }
+  document.querySelectorAll('input[name="group"]').forEach(r => r.addEventListener("change", applyGroupTitles));
+  document.getElementById("btnClearC").onclick = () => {
+    bufC = null;
+    fileC.value = "";
+    nameC.textContent = "尚未選擇（可留空＝兩份對比）";
+    nameC.classList.add("empty");
+    lastResult = null;
+    btnDownload.disabled = true;
+  };
 
   document.querySelectorAll('input[name="scope"]').forEach(r => {
     r.addEventListener("change", () => {
@@ -590,23 +797,64 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
 
       const wbA = XLSX.read(bufA, { type: "array", cellDates: true });
       const wbB = XLSX.read(bufB, { type: "array", cellDates: true });
-      const aMap = loadAll(wbA, d1, d2);
-      const bMap = loadAll(wbB, d1, d2);
+      let aMap = loadAll(wbA, d1, d2);
+      let bMap = loadAll(wbB, d1, d2);
+      let cMap = {};
+      let wbC = null;
+      const group = getGroup();
+      const name_c = s(document.getElementById("labelC").value) || "Tree Removal Progress";
+      if (bufC) {
+        wbC = XLSX.read(bufC, { type: "array", cellDates: true });
+        // Supplemental removal-progress rows carry no Date Received; never drop them by scope.
+        cMap = loadAll(wbC, null, null);
+      }
+      if (group) {
+        aMap = alignGroupRegions(aMap, group, hiddenSheetNames(wbA));
+        bMap = alignGroupRegions(bMap, group, hiddenSheetNames(wbB));
+        if (wbC) cMap = alignGroupRegions(cMap, group, hiddenSheetNames(wbC));
+      } else if (wbC) {
+        const baseRegions = [...new Set([...Object.keys(aMap), ...Object.keys(bMap)])];
+        cMap = distributeSupplement(cMap, aMap, bMap, baseRegions);
+      }
       if (!Object.keys(aMap).length && !Object.keys(bMap).length) {
         throw new Error("兩邊都讀唔到 Case No./Tree ID。A=" + wbA.SheetNames.join(",") + " B=" + wbB.SheetNames.join(","));
       }
 
       const regions = [];
       const seen = new Set();
-      for (const r of [...Object.keys(aMap), ...Object.keys(bMap)]) {
+      const order = group
+        ? GROUPS[group].filter(r => Object.keys(aMap[r] || {}).length || Object.keys(bMap[r] || {}).length || Object.keys(cMap[r] || {}).length)
+        : [...Object.keys(aMap), ...Object.keys(bMap), ...Object.keys(cMap)];
+      for (const r of order) {
         if (!seen.has(r)) { seen.add(r); regions.push(r); }
       }
 
       const loaded = {};
       let allA = new Set(), allB = new Set();
       for (const region of regions) {
-        const aRecs = aMap[region] || {};
-        const bRecs = bMap[region] || {};
+        let aRecs = aMap[region] || {};
+        let bRecs = bMap[region] || {};
+        const aByTree = byTree(aRecs), bByTree = byTree(bRecs);
+        aRecs = remapEmptyCase(aRecs, bByTree);
+        bRecs = remapEmptyCase(bRecs, aByTree);
+        const removalRows = [];
+        if (bufC) {
+          for (const [ckey, cRec] of Object.entries(cMap[region] || {})) {
+            const [mkey, how] = matchSupplement(ckey, aRecs, bRecs);
+            let base = null;
+            if (mkey != null) base = bRecs[mkey] || aRecs[mkey] || null;
+            let filled = [], conflicts = [];
+            if (mkey != null) {
+              for (const side of [aRecs, bRecs]) {
+                if (Object.prototype.hasOwnProperty.call(side, mkey)) {
+                  const [f, cf] = enrichFromSupplement(side[mkey], cRec);
+                  if (side[mkey] === base) { filled = f; conflicts = cf; }
+                }
+              }
+            }
+            removalRows.push({ ckey, c: cRec, mkey, how, base, filled, conflicts });
+          }
+        }
         const aSet = new Set(Object.keys(aRecs));
         const bSet = new Set(Object.keys(bRecs));
         const onlyA = [...aSet].filter(k => !bSet.has(k)).sort();
@@ -619,7 +867,7 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
         }
         for (const k of aSet) { const c = splitKey(k)[0]; if (c) allA.add(c); }
         for (const k of bSet) { const c = splitKey(k)[0]; if (c) allB.add(c); }
-        loaded[region] = { aRecs, bRecs, onlyA, onlyB, contentDiff };
+        loaded[region] = { aRecs, bRecs, onlyA, onlyB, contentDiff, removalRows, hasC: !!bufC };
       }
 
       const per = {};
@@ -654,12 +902,14 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
       }
 
       lastResult = {
-        name_a, name_b, d1, d2, asOf, regions, loaded, per,
+        name_a, name_b, name_c, group, hasC: !!bufC, d1, d2, asOf, regions, loaded, per,
         na: safeName(name_a), nb: safeName(name_b),
       };
       btnDownload.disabled = false;
       const scopeLabel = (d1 || d2) ? `${ymd(d1) || "不限"} 至 ${ymd(d2) || "不限"}` : "全部日期";
-      statusEl.innerHTML = `<div class="okmsg">對比完成：${esc(name_a)} vs ${esc(name_b)}　範圍 ${esc(scopeLabel)}　逾期以 ${esc(ymd(asOf))} 計　區域 ${regions.length}</div>`;
+      const cLabel = bufC ? `　＋ ${esc(name_c)}` : "";
+      const gLabel = group ? `　組別 ${esc(group)}` : "";
+      statusEl.innerHTML = `<div class="okmsg">對比完成：${esc(name_a)} vs ${esc(name_b)}${cLabel}${gLabel}　範圍 ${esc(scopeLabel)}　逾期以 ${esc(ymd(asOf))} 計　區域 ${regions.length}</div>`;
       renderResult(lastResult);
     } catch (err) {
       console.error(err);
@@ -673,11 +923,15 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
     if (!rows.length) {
       return `<div class="table-wrap"><table class="excel"><thead><tr>${th}</tr></thead><tbody><tr><td colspan="${headers.length}">（無）</td></tr></tbody></table></div>`;
     }
-    const body = rows.map(row => {
+    const body = rows.map((row, ri) => {
       let trClass = "";
       if (opts.riskClass) {
         const st = row[row.length - 2];
         trClass = st === "未跟進" ? " class=\"risk-open\"" : " class=\"risk-done\"";
+      }
+      if (opts.removalClass) {
+        const how = (opts.removalHow || [])[ri];
+        trClass = ["exact", "tree", "tree+weekly"].includes(how) ? " class=\"rm-ok\"" : (how === "ambiguous" ? " class=\"rm-amb\"" : " class=\"rm-none\"");
       }
       const cells = row.map((c, i) => {
         let cls = "";
@@ -689,8 +943,40 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
     return `<div class="table-wrap"><table class="excel"><thead><tr>${th}</tr></thead><tbody>${body}</tbody></table></div>`;
   }
 
+  const REMOVAL_HEADERS = ["Region", "C Case No.", "C Tree ID", "Estate", "配對結果", "配對 Case No.", "配對 Tree ID",
+    "C Mitigation", "原 Mitigation", "C Case deadline", "原 Case deadline",
+    "C Removal date", "原 Works Completion Date", "C 補充咗", "C 與原資料不同"];
+  function removalDisplayRows(region, rows) {
+    return (rows || []).map(rr => {
+      const c = rr.c || {};
+      const base = rr.base || {};
+      const [cc, ct] = splitKey(rr.ckey);
+      const [mc, mt] = rr.mkey != null ? splitKey(rr.mkey) : ["", ""];
+      return {
+        how: rr.how,
+        values: [region, cc, ct, c["Estate"] || base["Estate"] || "",
+          MATCH_LABEL[rr.how] || rr.how, mc, mt,
+          c["Mitigation"], base["Mitigation"], c["Case deadline"], base["Case deadline"],
+          c["Works Completion Date"], base["Works Completion Date"],
+          (rr.filled || []).join(", "), (rr.conflicts || []).join(", ")],
+      };
+    });
+  }
+  function removalCounts(rows) {
+    const n = { matched: 0, ambiguous: 0, unmatched: 0, filled: 0, conflicts: 0 };
+    for (const rr of rows || []) {
+      if (["exact", "tree", "tree+weekly"].includes(rr.how)) n.matched++;
+      else if (rr.how === "ambiguous") n.ambiguous++;
+      else n.unmatched++;
+      if ((rr.filled || []).length) n.filled++;
+      if ((rr.conflicts || []).length) n.conflicts++;
+    }
+    return n;
+  }
+
   function renderResult(res) {
     const { regions, per, loaded, name_a, name_b } = res;
+    const name_c = res.name_c || "Tree Removal Progress";
     let html = `<div class="tabs" id="regionTabs">`;
     regions.forEach((r, i) => {
       html += `<button type="button" class="tab${i === 0 ? " active" : ""}" data-region="${esc(r)}">${esc(r)}</button>`;
@@ -768,6 +1054,14 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
         const riskSorted = sortDisplayRows(d.risk, "received", true);
         html += `<details class="block"><summary>詳細：Risk 全表（${d.risk.length}）</summary>`;
         html += renderTable(riskHeaders, riskSorted, { riskClass: true });
+        html += `</details>`;
+      }
+      if (L.hasC && L.removalRows.length) {
+        const rr = removalDisplayRows(region, L.removalRows);
+        const n = removalCounts(L.removalRows);
+        html += `<details class="block" open><summary>${esc(name_c)} 對照（${rr.length}）：配對到 ${n.matched}　未能確定 ${n.ambiguous}　A、B 都冇 ${n.unmatched}　補充咗資料 ${n.filled}　同原資料唔同 ${n.conflicts}</summary>`;
+        html += renderTable(REMOVAL_HEADERS, rr.map(x => x.values), { removalClass: true, removalHow: rr.map(x => x.how) });
+        html += `<div class="hint">C 只會補 A、B 原本空白嘅 Mitigation、Works Completion Date（＝C 嘅 Removal date）、Case deadline；兩邊都有而且唔同時唔會覆蓋，只會喺「C 與原資料不同」列出。C 唔會當作新 Case 加入第 1 部分。C 唔受日期範圍限制。</div>`;
         html += `</details>`;
       }
 
@@ -978,6 +1272,18 @@ details.block summary{cursor:pointer;font-weight:700;font-size:13px;color:#0f172
           name: `${region}_Risk`.slice(0, 31),
           specs: riskSpecs,
           widths: approxWidths(riskSpecs, headers.length),
+        });
+      }
+      if (loaded[region].hasC && loaded[region].removalRows.length) {
+        const rmSpecs = [{ kind: "header", values: REMOVAL_HEADERS.slice() }];
+        for (const x of removalDisplayRows(region, loaded[region].removalRows)) {
+          const fill = ["exact", "tree", "tree+weekly"].includes(x.how) ? "E2EFDA" : (x.how === "ambiguous" ? "FFF2CC" : "EDEDED");
+          rmSpecs.push({ kind: "data", fill, values: excelDisplayRow(x.values) });
+        }
+        detailSheets.push({
+          name: `${region}_Removal`.slice(0, 31),
+          specs: rmSpecs,
+          widths: approxWidths(rmSpecs, REMOVAL_HEADERS.length),
         });
       }
     }

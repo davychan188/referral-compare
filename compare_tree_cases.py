@@ -57,6 +57,11 @@ HEADER_MAP = {
     "case deadline": "Case deadline", "anticipated completion date by ts": "Case deadline",
     "works completion date": "Works Completion Date", "actual completion date": "Works Completion Date",
     "remarks": "Remarks", "region": "Region",
+    "tree removal authovy": "Mitigation", "tree removal authority": "Mitigation",
+    "approval granted": "Approval Date", "date of approval to ts contactor": "Approval Date",
+    "deadline": "Case deadline", "anticipated date of completion": "Case deadline",
+    "removal date": "Works Completion Date", "actual date of completion": "Works Completion Date",
+    "estate / project": "Estate",
 }
 WORD_NORMALIZE = [(r"\bbranches\b","branch"),(r"\btwigs\b","twig"),(r"\bleaves\b","leaf"),(r"\bfronds\b","frond"),
                   (r"\bwounds\b","wound"),(r"\bcavities\b","cavity"),(r"\broots\b","root"),(r"\btrees\b","tree"),
@@ -80,6 +85,11 @@ def norm_header(h):
     if s2=="estate": return "Estate"
     if "remarks" in s2: return "Remarks"
     if s2=="region": return "Region"
+    if "removal date" in s2 or "actual date of completion" in s2: return "Works Completion Date"
+    if "approval" in s2 and "date" in s2: return "Approval Date"
+    if "anticipated date of completion" in s2: return "Case deadline"
+    if "tree removal" in s2: return "Mitigation"
+    if "estate" in s2: return "Estate"
     return str(h).strip()
 
 def norm_val(v):
@@ -167,20 +177,28 @@ def load_sheet(ws, date_from=None, date_to=None):
         try: row=next(rows)
         except StopIteration: return {}
         cand=[norm_header(h) for h in row]
-        if "Case No." in cand and "Tree ID" in cand:
+        if "Tree ID" in cand and ("Case No." in cand or "Region" in cand or "Estate" in cand):
             headers=cand; break
     if not headers:
-        print(f"  [WARN] no Case No./Tree ID in {ws.title}")
+        print(f"  [WARN] no usable header in {ws.title}")
         return {}
-    ci, ti = headers.index("Case No."), headers.index("Tree ID")
+    ci = headers.index("Case No.") if "Case No." in headers else None
+    ti = headers.index("Tree ID")
     records={}
     for row in rows:
         if not row or all(c is None or str(c).strip()=="" for c in row[:8]): continue
-        key=make_key(row[ci] if ci<len(row) else None, row[ti] if ti<len(row) else None)
+        case_val = row[ci] if ci is not None and ci < len(row) else None
+        key=make_key(case_val, row[ti] if ti<len(row) else None)
         if key==("",""): continue
         rec={}
         for i,h in enumerate(headers):
-            if h: rec[h]=norm_val(row[i] if i<len(row) else None)
+            if not h: continue
+            v=norm_val(row[i] if i<len(row) else None)
+            # Duplicate canonical headers (e.g. "Tree removal Authovy" + empty "Tree Removal PO recrived"):
+            # keep the first non-empty value instead of letting a later blank column overwrite it.
+            if h in rec and rec[h] is not None:
+                continue
+            rec[h]=v
         d=rec.get("Date Received")
         if isinstance(d, date):
             if date_from and d < date_from: continue
@@ -249,6 +267,41 @@ def safe_name(s):
     if s[0].isdigit(): s="N"+s
     return s
 
+GROUPS = {
+    "KC & WTT": ("KC", "WTT"),
+    "TY & TNS": ("TY", "TNS"),
+}
+
+def is_aux_sheet(name, hidden=False):
+    """Group mode: ignore archive / maintenance / TPC-application sheets inside a workbook."""
+    if hidden:
+        return True
+    n=str(name or "").strip().lower()
+    return n.startswith("old") or "crystal" in n or "tpc" in n
+
+def align_group_regions(raw_map, group, hidden_names=()):
+    """Re-bucket {sheet_or_region: records} into the group's regions.
+
+    - Sheet named exactly like a group region (KC / WTT / TY / TNS) -> that region.
+    - Otherwise (Summary split, TNS.TY, Sheet1, Tree Removal Progress) -> split by Region column.
+    - Archive (old_*), Crystal maintenance, TPC sheets and hidden sheets are dropped.
+    """
+    regs=GROUPS[group]
+    out={r:{} for r in regs}
+    hidden=set(hidden_names or ())
+    for name, recs in raw_map.items():
+        if is_aux_sheet(name, name in hidden):
+            continue
+        sheet_region = name.strip() if name.strip() in regs else None
+        for k, r in recs.items():
+            row_region=str(r.get("Region") or "").strip()
+            target = sheet_region
+            if row_region in regs and (sheet_region is None or row_region != sheet_region):
+                target = row_region if sheet_region is None else sheet_region
+            if target in regs:
+                out[target][k]=r
+    return out
+
 def load_all(wb, date_from, date_to):
     """Load every sheet that has Case No. + Tree ID. Return {region: records}."""
     out={}
@@ -264,8 +317,77 @@ def load_all(wb, date_from, date_to):
             out[name]=recs
     return out
 
-def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=None, date_to=None, as_of=None):
-    print(f"Compare: {name_a} vs {name_b}")
+def hidden_sheet_names(wb):
+    names=set()
+    for ws in wb.worksheets:
+        if getattr(ws, "sheet_state", "visible") != "visible":
+            names.add(ws.title)
+    return names
+
+ENRICH_COLS = ("Mitigation", "Works Completion Date", "Case deadline")
+
+def distribute_supplement(c_map, a_map, b_map, base_regions):
+    """Generic mode (no group): re-bucket supplemental sheets (e.g. "Sheet1",
+    "Tree Removal Progress") into the A/B regions by Region column, then by
+    which region holds the Tree ID."""
+    out={}
+    for name, recs in c_map.items():
+        sheet_region = name.strip() if name.strip() in base_regions else None
+        for k, r in recs.items():
+            target=sheet_region
+            row_region=str(r.get("Region") or "").strip()
+            if target is None and row_region in base_regions:
+                target=row_region
+            if target is None and k[1]:
+                hits=[reg for reg in base_regions
+                      if any(x[1]==k[1] for x in a_map.get(reg, {})) or any(x[1]==k[1] for x in b_map.get(reg, {}))]
+                if len(hits)==1:
+                    target=hits[0]
+            if target is None:
+                target=name
+            out.setdefault(target, {})[k]=r
+    return out
+
+def match_supplement(ckey, a_recs, b_recs):
+    """Match a Tree Removal Progress row to an A/B key.
+    1 exact key; 2 unique Tree ID in B; 3 several in B but exactly one of them also in A;
+    4 none in B and unique Tree ID in A. Otherwise ambiguous / unmatched."""
+    if ckey in b_recs or ckey in a_recs:
+        return ckey, "exact"
+    tree=ckey[1]
+    if not tree:
+        return None, "unmatched"
+    b_c=[k for k in b_recs if k[1]==tree]
+    a_c=[k for k in a_recs if k[1]==tree]
+    if len(b_c)==1:
+        return b_c[0], "tree"
+    if len(b_c)>1:
+        inter=[k for k in b_c if k in a_recs]
+        if len(inter)==1:
+            return inter[0], "tree+weekly"
+        return None, "ambiguous"
+    if len(a_c)==1:
+        return a_c[0], "tree"
+    if len(a_c)>1:
+        return None, "ambiguous"
+    return None, "unmatched"
+
+def enrich_from_supplement(target, c_rec):
+    filled=[]; conflicts=[]
+    for col in ENRICH_COLS:
+        cv=c_rec.get(col)
+        if cv is None:
+            continue
+        tv=target.get(col)
+        if tv is None:
+            target[col]=cv; filled.append(col)
+        elif not values_equal(col, tv, cv):
+            conflicts.append(col)
+    return filled, conflicts
+
+def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=None, date_to=None, as_of=None, c_path=None, group=None, name_c="Tree Removal Progress"):
+    print(f"Compare: {name_a} vs {name_b}" + (f" + {name_c}" if c_path else ""))
+    if group: print(f"Group: {group}")
     print(f"Scope: {date_from or '不限'} 至 {date_to or '不限'}")
     print(f"Overdue as of: {as_of or date.today()}")
     wb_a=load_workbook(a_path, data_only=True, read_only=True)
@@ -273,15 +395,68 @@ def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=N
     out=Workbook(); out.remove(out.active)
     a_map=load_all(wb_a, date_from, date_to)
     b_map=load_all(wb_b, date_from, date_to)
+    c_map={}
+    if c_path:
+        wb_c=load_workbook(c_path, data_only=True, read_only=True)
+        # Supplemental removal-progress rows carry no Date Received; never drop them by scope.
+        c_map=load_all(wb_c, None, None)
+    if group:
+        if group not in GROUPS:
+            raise ValueError(f"未知組別：{group}（可用：{', '.join(GROUPS)}）")
+        a_map=align_group_regions(a_map, group, hidden_sheet_names(wb_a))
+        b_map=align_group_regions(b_map, group, hidden_sheet_names(wb_b))
+        if c_path:
+            c_map=align_group_regions(c_map, group, hidden_sheet_names(wb_c))
+    elif c_path:
+        base_regions=list(dict.fromkeys(list(a_map)+list(b_map)))
+        c_map=distribute_supplement(c_map, a_map, b_map, base_regions)
     if not a_map and not b_map:
         raise ValueError(f"兩邊都讀唔到 Case No./Tree ID。A={wb_a.sheetnames} B={wb_b.sheetnames}")
-    regions=list(dict.fromkeys(list(a_map)+list(b_map)))
+    if group:
+        regions=[r for r in GROUPS[group] if a_map.get(r) or b_map.get(r) or c_map.get(r)]
+    else:
+        regions=list(dict.fromkeys(list(a_map)+list(b_map)+list(c_map)))
     print("A sheets/regions:", list(a_map))
     print("B sheets/regions:", list(b_map))
     loaded={r: dict(a_recs=a_map.get(r, {}), b_recs=b_map.get(r, {})) for r in regions}
     all_a=set(); all_b=set()
     for region in regions:
         a_recs, b_recs = loaded[region]["a_recs"], loaded[region]["b_recs"]
+        # Build Tree-ID index for fallback when Case No. is empty
+        def by_tree(recs):
+            idx = {}
+            for k in recs:
+                if k[1]: idx.setdefault(k[1], []).append(k)
+            return idx
+        a_by_tree, b_by_tree = by_tree(a_recs), by_tree(b_recs)
+        # Remap empty-case keys to matching full keys if unique
+        def remap(recs, other_by_tree):
+            out = {}
+            for k, r in recs.items():
+                if k[0] == "" and k[1] and k[1] in other_by_tree and len(other_by_tree[k[1]]) == 1:
+                    out[other_by_tree[k[1]][0]] = r
+                else:
+                    out[k] = r
+            return out
+        a_recs = remap(a_recs, b_by_tree)
+        b_recs = remap(b_recs, a_by_tree)
+        loaded[region]["a_recs"], loaded[region]["b_recs"] = a_recs, b_recs
+        removal_rows=[]
+        if c_path:
+            for ckey, c_rec in c_map.get(region, {}).items():
+                mkey, how = match_supplement(ckey, a_recs, b_recs)
+                base = None
+                if mkey is not None:
+                    base = b_recs.get(mkey) or a_recs.get(mkey)
+                filled=[]; conflicts=[]
+                if mkey is not None:
+                    for side in (a_recs, b_recs):
+                        if mkey in side:
+                            f, cf = enrich_from_supplement(side[mkey], c_rec)
+                            if side[mkey] is base:
+                                filled, conflicts = f, cf
+                removal_rows.append(dict(ckey=ckey, c=c_rec, mkey=mkey, how=how, base=base, filled=filled, conflicts=conflicts))
+            loaded[region]["removal_rows"]=removal_rows
         a_set, b_set = set(a_recs), set(b_recs)
         only_a, only_b = sorted(a_set-b_set), sorted(b_set-a_set)
         common = sorted(a_set & b_set)
@@ -359,8 +534,37 @@ def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=N
                 fill=red if row[-2]=="未跟進" else green
                 for cell in ws2[ws2.max_row]: cell.fill=fill
             auto_width(ws2)
+        if c_path and loaded[region].get("removal_rows"):
+            ws3=out.create_sheet(f"{region}_Removal"[:31])
+            headers=["Region","C Case No.","C Tree ID","Estate","配對結果","配對 Case No.","配對 Tree ID",
+                     "C Mitigation","原 Mitigation","C Case deadline","原 Case deadline",
+                     "C Removal date","原 Works Completion Date","C 補充咗","C 與原資料不同"]
+            ws3.append(headers); style_header(ws3)
+            green=PatternFill("solid", fgColor="E2EFDA"); amber=PatternFill("solid", fgColor="FFF2CC"); grey=PatternFill("solid", fgColor="EDEDED")
+            for rr in loaded[region].get("removal_rows", []):
+                c_rec=rr["c"]; base=rr["base"] or {}; mkey=rr["mkey"]
+                ws3.append([
+                    region, rr["ckey"][0], rr["ckey"][1], c_rec.get("Estate") or base.get("Estate"),
+                    MATCH_LABEL.get(rr["how"], rr["how"]),
+                    mkey[0] if mkey else "", mkey[1] if mkey else "",
+                    c_rec.get("Mitigation"), base.get("Mitigation"),
+                    c_rec.get("Case deadline"), base.get("Case deadline"),
+                    c_rec.get("Works Completion Date"), base.get("Works Completion Date"),
+                    ", ".join(rr["filled"]), ", ".join(rr["conflicts"]),
+                ])
+                fill = green if rr["how"] in ("exact","tree","tree+weekly") else (amber if rr["how"]=="ambiguous" else grey)
+                for cell in ws3[ws3.max_row]: cell.fill=fill
+            auto_width(ws3)
     out.save(output_path)
     print("Done", output_path)
+
+MATCH_LABEL = {
+    "exact": "完全配對（Case No. + Tree ID）",
+    "tree": "Tree ID 唯一配對",
+    "tree+weekly": "Tree ID 多個，用週報鎖定一個",
+    "ambiguous": "Tree ID 對到多個，未能確定",
+    "unmatched": "A、B 都冇此 Tree ID",
+}
 
 def parse_month(s, end=False):
     s=(s or "").strip().replace("-","").replace("/","")
@@ -402,12 +606,18 @@ def pick_files():
 def main():
     print("Housing Referral Compare")
     try:
-        if len(sys.argv)>=3:
-            a,b=sys.argv[1],sys.argv[2]
-            out=sys.argv[3] if len(sys.argv)>=4 else str(Path(a).parent/f"Diff_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx")
-            na=sys.argv[4] if len(sys.argv)>=5 else "A"
-            nb=sys.argv[5] if len(sys.argv)>=6 else "B"
-            run_compare(a,b,out,na,nb)
+        argv=sys.argv[1:]
+        c_path=None; group=None
+        if "--c" in argv:
+            i=argv.index("--c"); c_path=argv[i+1]; del argv[i:i+2]
+        if "--group" in argv:
+            i=argv.index("--group"); group=argv[i+1]; del argv[i:i+2]
+        if len(argv)>=2:
+            a,b=argv[0],argv[1]
+            out=argv[2] if len(argv)>=3 else str(Path(a).parent/f"Diff_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx")
+            na=argv[3] if len(argv)>=4 else "A"
+            nb=argv[4] if len(argv)>=5 else "B"
+            run_compare(a,b,out,na,nb,c_path=c_path,group=group)
         else:
             r=pick_files()
             if not r: print("Cancelled"); input("Press Enter..."); return
