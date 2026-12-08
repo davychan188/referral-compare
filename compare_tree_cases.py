@@ -272,12 +272,21 @@ GROUPS = {
     "TY & TNS": ("TY", "TNS"),
 }
 
-def is_aux_sheet(name, hidden=False):
-    """Group mode: ignore archive / maintenance / TPC-application sheets inside a workbook."""
-    if hidden:
-        return True
+def is_tpc_sheet(name):
+    """TPC / Non-TPC sheets inside the referral-list workbook (e.g. TNS_TPC & Non-TPC,
+    TY_TPC & Non-TPC1, hidden TY_TPC / TNS_Non-TPC). They correspond to Tree Removal Progress (C)."""
     n=str(name or "").strip().lower()
-    return n.startswith("old") or "crystal" in n or "tpc" in n
+    return "tpc" in n and not n.startswith("old")
+
+def is_aux_sheet(name, hidden=False):
+    """Group mode: ignore archive (old_*) and Crystal maintenance sheets.
+    TPC / Non-TPC sheets are NOT junk: they are kept as a link pool for C (see collect_tpc_links)."""
+    n=str(name or "").strip().lower()
+    if n.startswith("old") or "crystal" in n:
+        return True
+    if is_tpc_sheet(n):
+        return True  # handled separately as TPC link pool, not merged into A/B
+    return bool(hidden)
 
 def align_group_regions(raw_map, group, hidden_names=()):
     """Re-bucket {sheet_or_region: records} into the group's regions.
@@ -348,6 +357,60 @@ def distribute_supplement(c_map, a_map, b_map, base_regions):
             out.setdefault(target, {})[k]=r
     return out
 
+CASE_LIKE = re.compile(r"[A-Za-z&].*\d{4}\s*-\s*\d+")
+
+def _case_aliases(k, r):
+    """Other case numbers written for the same record:
+    text inside (...) of Case No. (e.g. TMU-TY-BE-2026-007(T&Y-BE-2026-007)) and
+    the Summary column "Non TPC/ TPC Case Number"."""
+    out=set()
+    raw=str(r.get("Case No.") or "")
+    for x in re.findall(r"\(([^)]*)\)", raw):
+        if x.strip(): out.add(x.strip())
+    v=r.get("Non TPC/ TPC Case Number")
+    if v is not None and str(v).strip():
+        out.add(str(v).strip())
+    out.discard(k[0])
+    return out
+
+def collect_tpc_links(wb, group=None, base_regions=()):
+    """Load TPC / Non-TPC sheets of a workbook without date scope.
+    Returns {region: {tree: [dict(sheet, case, rec)]}}. The application-form layout
+    (TNS_TPC & Non-TPC, TY_TPC & Non-TPC1) has no Case No. column; its case number is
+    written in "Remarks (if any)"."""
+    out={}
+    regs=GROUPS.get(group) if group else tuple(dict.fromkeys(r for g in GROUPS.values() for r in g))
+    for ws in wb.worksheets:
+        if not is_tpc_sheet(ws.title):
+            continue
+        recs=load_sheet(ws, None, None)
+        if not recs:
+            continue
+        name=ws.title.strip()
+        sheet_region=None
+        if regs:
+            if name in regs:
+                sheet_region=name
+            else:
+                for rg in regs:
+                    if re.match(r"^"+re.escape(rg)+r"[_\s]", name):
+                        sheet_region=rg; break
+        for k, r in recs.items():
+            tree=k[1]
+            if not tree:
+                continue
+            target=sheet_region
+            row_region=str(r.get("Region") or "").strip()
+            if target is None and regs and row_region in regs:
+                target=row_region
+            case=k[0]
+            if not case:
+                rem=str(r.get("Remarks") or "").strip()
+                if CASE_LIKE.search(rem):
+                    case=norm_case(rem)
+            out.setdefault(target, {}).setdefault(tree, []).append(dict(sheet=name, case=case, rec=r))
+    return out
+
 def match_supplement(ckey, a_recs, b_recs):
     """Match a Tree Removal Progress row to an A/B key.
     1 exact key; 2 unique Tree ID in B; 3 several in B but exactly one of them also in A;
@@ -372,6 +435,64 @@ def match_supplement(ckey, a_recs, b_recs):
         return None, "ambiguous"
     return None, "unmatched"
 
+def _alias_hits(ckey, recs):
+    c, tree = ckey
+    if not c or not tree:
+        return []
+    return [k for k, r in recs.items() if k[1] == tree and c in _case_aliases(k, r)]
+
+def link_supplement(ckey, a_recs, b_recs, tpc_by_tree):
+    """Extra links for a C row that plain matching left unmatched / ambiguous.
+    Returns (mkey, how, tpc_info).
+    - alias: C Case No. equals a case alias of an A/B record with the same Tree ID
+      (parenthesis text, or Summary "Non TPC/ TPC Case Number").
+    - tpc: the Tree ID is in a TPC / Non-TPC sheet of the referral list. If that sheet's
+      case equals the C case and a unique A/B record has the tree -> matched.
+      If the tree is in no A/B record -> "tpc-only" (linked to the TPC sheet only)."""
+    tree=ckey[1]
+    hits_b=_alias_hits(ckey, b_recs)
+    hits_a=_alias_hits(ckey, a_recs)
+    alias=list(dict.fromkeys(hits_b + hits_a))
+    links=(tpc_by_tree or {}).get(tree, [])
+    info=None
+    if links:
+        sheets=sorted({l["sheet"] for l in links})
+        cases=sorted({l["case"] for l in links if l["case"]})
+        info=dict(sheets=sheets, cases=cases, case_same=(ckey[0] in cases) if ckey[0] else False)
+    if len(alias) == 1:
+        return alias[0], "alias", info
+    if not links:
+        return None, None, None
+    b_c=[k for k in b_recs if k[1] == tree]
+    a_c=[k for k in a_recs if k[1] == tree]
+    if not b_c and not a_c:
+        return None, "tpc-only", info
+    if info["case_same"]:
+        if len(b_c) == 1:
+            return b_c[0], "tpc", info
+        if not b_c and len(a_c) == 1:
+            return a_c[0], "tpc", info
+    return None, None, info
+
+def tpc_class(v):
+    """Light normalization of TPC / Non-TPC wording: C.NonTPC, Non TPC, non-TPC, Non -TPC -> non-tpc;
+    C.TPC, TPC -> tpc. Returns None for anything else (e.g. pruning)."""
+    if v is None:
+        return None
+    s=re.sub(r"[^a-z]", "", str(v).lower())
+    if s in ("nontpc", "cnontpc"):
+        return "non-tpc"
+    if s in ("tpc", "ctpc"):
+        return "tpc"
+    return None
+
+def enrich_values_equal(col, tv, cv):
+    if col == "Mitigation":
+        a, b = tpc_class(tv), tpc_class(cv)
+        if a is not None and a == b:
+            return True
+    return values_equal(col, tv, cv)
+
 def enrich_from_supplement(target, c_rec):
     filled=[]; conflicts=[]
     for col in ENRICH_COLS:
@@ -381,7 +502,7 @@ def enrich_from_supplement(target, c_rec):
         tv=target.get(col)
         if tv is None:
             target[col]=cv; filled.append(col)
-        elif not values_equal(col, tv, cv):
+        elif not enrich_values_equal(col, tv, cv):
             conflicts.append(col)
     return filled, conflicts
 
@@ -410,6 +531,13 @@ def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=N
     elif c_path:
         base_regions=list(dict.fromkeys(list(a_map)+list(b_map)))
         c_map=distribute_supplement(c_map, a_map, b_map, base_regions)
+    tpc_links={}
+    if c_path:
+        base_regions=list(dict.fromkeys(list(a_map)+list(b_map)))
+        for wb_x in (wb_a, wb_b):
+            for rg, trees in collect_tpc_links(wb_x, group, base_regions).items():
+                for tree, links in trees.items():
+                    tpc_links.setdefault(rg, {}).setdefault(tree, []).extend(links)
     if not a_map and not b_map:
         raise ValueError(f"兩邊都讀唔到 Case No./Tree ID。A={wb_a.sheetnames} B={wb_b.sheetnames}")
     if group:
@@ -443,8 +571,19 @@ def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=N
         loaded[region]["a_recs"], loaded[region]["b_recs"] = a_recs, b_recs
         removal_rows=[]
         if c_path:
+            region_tpc=dict(tpc_links.get(region, {}))
+            if None in tpc_links and None != region:
+                for tree, links in tpc_links[None].items():
+                    region_tpc.setdefault(tree, []).extend(links)
             for ckey, c_rec in c_map.get(region, {}).items():
                 mkey, how = match_supplement(ckey, a_recs, b_recs)
+                tpc_info=None
+                if how in ("unmatched", "ambiguous"):
+                    lk, lhow, tpc_info = link_supplement(ckey, a_recs, b_recs, region_tpc)
+                    if lhow is not None:
+                        mkey, how = lk, lhow
+                else:
+                    _, _, tpc_info = link_supplement(ckey, a_recs, b_recs, region_tpc)
                 base = None
                 if mkey is not None:
                     base = b_recs.get(mkey) or a_recs.get(mkey)
@@ -455,7 +594,7 @@ def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=N
                             f, cf = enrich_from_supplement(side[mkey], c_rec)
                             if side[mkey] is base:
                                 filled, conflicts = f, cf
-                removal_rows.append(dict(ckey=ckey, c=c_rec, mkey=mkey, how=how, base=base, filled=filled, conflicts=conflicts))
+                removal_rows.append(dict(ckey=ckey, c=c_rec, mkey=mkey, how=how, base=base, filled=filled, conflicts=conflicts, tpc=tpc_info))
             loaded[region]["removal_rows"]=removal_rows
         a_set, b_set = set(a_recs), set(b_recs)
         only_a, only_b = sorted(a_set-b_set), sorted(b_set-a_set)
@@ -538,11 +677,14 @@ def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=N
             ws3=out.create_sheet(f"{region}_Removal"[:31])
             headers=["Region","C Case No.","C Tree ID","Estate","配對結果","配對 Case No.","配對 Tree ID",
                      "C Mitigation","原 Mitigation","C Case deadline","原 Case deadline",
-                     "C Removal date","原 Works Completion Date","C 補充咗","C 與原資料不同"]
+                     "C Removal date","原 Works Completion Date","C 補充咗","C 與原資料不同",
+                     "A TPC/Non-TPC 工作表","TPC 工作表 Case No.","TPC Case 同 C 一樣"]
             ws3.append(headers); style_header(ws3)
             green=PatternFill("solid", fgColor="E2EFDA"); amber=PatternFill("solid", fgColor="FFF2CC"); grey=PatternFill("solid", fgColor="EDEDED")
+            blue=PatternFill("solid", fgColor="DDEBF7")
             for rr in loaded[region].get("removal_rows", []):
                 c_rec=rr["c"]; base=rr["base"] or {}; mkey=rr["mkey"]
+                tpc=rr.get("tpc") or {}
                 ws3.append([
                     region, rr["ckey"][0], rr["ckey"][1], c_rec.get("Estate") or base.get("Estate"),
                     MATCH_LABEL.get(rr["how"], rr["how"]),
@@ -551,8 +693,10 @@ def run_compare(a_path, b_path, output_path, name_a="A", name_b="B", date_from=N
                     c_rec.get("Case deadline"), base.get("Case deadline"),
                     c_rec.get("Works Completion Date"), base.get("Works Completion Date"),
                     ", ".join(rr["filled"]), ", ".join(rr["conflicts"]),
+                    ", ".join(tpc.get("sheets", [])), ", ".join(tpc.get("cases", [])),
+                    ("是" if tpc.get("case_same") else "否") if tpc else "",
                 ])
-                fill = green if rr["how"] in ("exact","tree","tree+weekly") else (amber if rr["how"]=="ambiguous" else grey)
+                fill = green if rr["how"] in ("exact","tree","tree+weekly","alias","tpc") else (blue if rr["how"]=="tpc-only" else (amber if rr["how"]=="ambiguous" else grey))
                 for cell in ws3[ws3.max_row]: cell.fill=fill
             auto_width(ws3)
     out.save(output_path)
@@ -564,6 +708,9 @@ MATCH_LABEL = {
     "tree+weekly": "Tree ID 多個，用週報鎖定一個",
     "ambiguous": "Tree ID 對到多個，未能確定",
     "unmatched": "A、B 都冇此 Tree ID",
+    "alias": "Case 別名配對（括號內 Case／Non TPC/TPC Case Number）",
+    "tpc": "經 A 嘅 TPC/Non-TPC 工作表配對",
+    "tpc-only": "A 嘅 TPC/Non-TPC 工作表有，但週報／Summary 冇此 Tree ID",
 }
 
 def parse_month(s, end=False):
